@@ -73,9 +73,9 @@ nav.pages .pg[aria-current="page"]{background:var(--chip);color:var(--accent)}
 nav.pages .pg:hover{color:var(--accent)}
 .floorwrap{flex:1;position:relative;min-width:0;background:#0a1a26}
 #gl{position:absolute;inset:0;width:100%;height:100%;display:block;touch-action:none}
-#labels{position:absolute;inset:0;overflow:hidden;pointer-events:none}
-.zlabel{position:absolute;transform:translate(-50%,-100%);background:rgba(8,26,38,.82);color:#fff;font-size:.72rem;font-weight:600;padding:.18rem .5rem;border-radius:.4rem;white-space:nowrap;letter-spacing:.01em;pointer-events:auto;cursor:pointer;transition:opacity .25s ease}
-.zlabel small{display:block;font-weight:500;font-size:.62rem;color:#bfe0e8;text-align:center}
+#labels{position:absolute;inset:0;overflow:hidden;pointer-events:none;z-index:5}
+.zlabel{position:absolute;transform:translate(-50%,-100%);background:rgba(8,26,38,.88);color:#fff;font-size:.72rem;font-weight:600;padding:.18rem .5rem;border-radius:.4rem;white-space:nowrap;letter-spacing:.01em;pointer-events:auto;cursor:pointer;transition:opacity .25s ease;z-index:10;box-shadow:0 2px 10px rgba(0,0,0,.38);text-align:center;line-height:1.25;max-width:min(240px,calc(100vw - 20px))}
+.zlabel small{display:block;font-weight:500;font-size:.62rem;color:#bfe0e8;text-align:center;white-space:normal;overflow-wrap:break-word}
 .zlabel.sel{background:var(--accent2);color:#1d1503}
 .zlabel.sel small{color:#4a3405}
 .zlabel.led::after{content:"";position:absolute;left:50%;top:100%;width:2px;height:14px;background:rgba(8,26,38,.55);transform:translateX(-50%)}
@@ -120,6 +120,10 @@ tr.clickrow:hover td{background:var(--panel2)}
 .xbtn{border:0;background:transparent;color:var(--ink2);font-size:1.1rem;line-height:1;padding:.3rem .45rem}
 /* dock widgets */
 .dock{position:absolute;bottom:.7rem;z-index:9}
+/* While a zone record is open, the dock pills hide so they can never
+   cover the record's action row (the parking "Focus on floor" button
+   sits exactly where the HWFeed pill floats at phone width). */
+.stage.panel-open .dock{visibility:hidden}
 .dock.left{left:.7rem}.dock.right{right:.7rem}
 .dock .pill{background:var(--panel);border:1px solid var(--line);box-shadow:var(--shadow);border-radius:999px;font-weight:700;font-size:.8rem;color:var(--ink);padding:.45rem .85rem;display:inline-flex;align-items:center;gap:.45rem}
 .statusdot{width:.6rem;height:.6rem;border-radius:50%;background:var(--good);display:inline-block}
@@ -131,7 +135,7 @@ tr.clickrow:hover td{background:var(--panel2)}
 .dockpop ul{margin:.3rem 0;padding-left:1.1rem}
 .explainer-tab{position:absolute;top:.6rem;left:.6rem;z-index:7;background:rgba(8,26,38,.78);color:#fff;border:0;border-radius:.55rem;font-size:.76rem;font-weight:600;padding:.4rem .65rem}
 /* right info panel */
-aside.info{width:21rem;max-width:88vw;background:var(--panel);border-left:1px solid var(--line);display:none;flex-direction:column;z-index:6}
+aside.info{width:21rem;max-width:88vw;background:var(--panel);border-left:1px solid var(--line);display:none;flex-direction:column;z-index:12}
 aside.info.show{display:flex}
 aside.info .ihead{padding:.85rem .95rem .4rem;display:flex;align-items:flex-start;gap:.5rem}
 aside.info h2{font-size:1.35rem;line-height:1.05;text-transform:uppercase}
@@ -503,6 +507,51 @@ hit('north',32,8,17,48,4,-54); hit('outb',26,6,16,-20,3,9);
 hit('newdisp',64,4,22,-30,2,20); hit('preown',64,5,15,0,2.5,-35);
 hit('intake',54,4,24,-8,2,-16); hit('storage',58,4,21,-48,2,-54);
 hit('parking',15,4,44,66,2,10);
+/* Occluders for depth-aware labels: every solid above-ground mesh
+   (buildings, boats, props, vehicles) — planes (ground/pads/roads) excluded. */
+/* Occluder bounds: world-space Box3 for every solid above-ground mesh —
+   buildings AND every boat hull (including the loose hull in the Service
+   Intake Yard, a group child) — precomputed once, since nothing in the
+   scene moves. Occlusion tests are then cheap ray-vs-box checks, never
+   per-frame geometry raycasts. */
+var occluderBoxes = [];
+scene.updateMatrixWorld(true);
+scene.traverse(function(o){
+  if(o.isMesh && o.visible !== false && o.material && o.material.visible !== false && o.geometry && o.geometry.type !== 'PlaneGeometry'){
+    occluderBoxes.push(new THREE.Box3().setFromObject(o));
+  }
+});
+var _occRay = new THREE.Ray(), _occDir = new THREE.Vector3(), _occPos = new THREE.Vector3(), _occHit = new THREE.Vector3();
+function isOccluded(worldPos){
+  _occDir.copy(worldPos).sub(camera.position);
+  var dist = _occDir.length();
+  if(dist < 1) return false;
+  _occDir.normalize();
+  _occRay.set(camera.position, _occDir);
+  for(var bi2=0; bi2<occluderBoxes.length; bi2++){
+    var hitP = _occRay.intersectBox(occluderBoxes[bi2], _occHit);
+    if(hitP && camera.position.distanceTo(hitP) < dist - 4) return true;
+  }
+  return false;
+}
+var _labelFrame = 0;
+function clearProjectedPos(n, W, H){
+  /* Occlusion lift is cached per label and recomputed only every 12 frames:
+     the camera eases, so the lift stays correct while raycasts stay cheap. */
+  if(n._lift == null || (_labelFrame - (n._liftFrame||0)) >= 12){
+    var lifts = [0, 7, 14, 21, 30, 40];
+    var chosenLift = lifts[lifts.length-1];
+    for(var li=0; li<lifts.length; li++){
+      _occPos.copy(n.pos); _occPos.y += lifts[li];
+      if(li === lifts.length-1 || !isOccluded(_occPos)){ chosenLift = lifts[li]; break; }
+    }
+    n._lift = chosenLift; n._liftFrame = _labelFrame;
+  }
+  _occPos.copy(n.pos); _occPos.y += n._lift;
+  projV.copy(_occPos).project(camera);
+  if(projV.z > 1) return null;
+  return {x:(projV.x*0.5+0.5)*W, y:(-projV.y*0.5+0.5)*H, lifted:n._lift};
+}
 
 /* labels */
 var labelDefs = [
@@ -533,14 +582,19 @@ var labelNodes = labelDefs.map(function(d){
    drops the lowest-priority labels first. Placement is deterministic for a
    given camera, so labels hold still between frames and recomputes. */
 function layoutLabels(){
+  _labelFrame++;
   var W = wrap.clientWidth, H = wrap.clientHeight; if(!W||!H) return;
+  var MARGIN = 10;
   var items = [];
   labelNodes.forEach(function(n){
-    projV.copy(n.pos).project(camera);
-    if(projV.z > 1){ if(n._vis!==false){ n.el.style.display='none'; n._vis=false; } return; }
-    var x = (projV.x*0.5+0.5)*W, y = (-projV.y*0.5+0.5)*H;
+    var cp = clearProjectedPos(n, W, H);
+    if(!cp){ if(n._vis!==false){ n.el.style.display='none'; n._vis=false; } return; }
     var w = n.el.offsetWidth || 120, h = n.el.offsetHeight || 30;
-    items.push({n:n, x:x, y:y, w:w, h:h, prio:(n.zone===selected?0:n.prio)});
+    /* Clamp the anchor itself inside the viewport with margin so a label
+       at an extreme orbit angle can never start off-screen. */
+    var x = Math.max(w/2+MARGIN, Math.min(W-w/2-MARGIN, cp.x));
+    var y = Math.max(h+MARGIN, Math.min(H-MARGIN, cp.y));
+    items.push({n:n, x:x, y:y, w:w, h:h, prio:(n.zone===selected?0:n.prio), lifted:cp.lifted});
   });
   items.sort(function(a,b){ return a.prio-b.prio; });
   var placed = [];
@@ -548,32 +602,57 @@ function layoutLabels(){
      never sheds labels on any screen size; only a real zoom-out past fit does. */
   var far = sph.r > fitDist()*1.3;
   items.forEach(function(it, idx){
-    var hide = far && it.prio >= 8 && idx > 5;
+    /* No label is ever shed for zoom: the stepped search plus the
+       minimum-overlap fallback keeps every label on screen at any zoom. */
+    var hide = false;
     var chosen = null;
     if(!hide){
       /* search outward from the anchor: vertical steps first, then
          vertical + sideways steps, nearest clear spot wins */
       var cands = [];
-      for(var vs=-5; vs<=5; vs++){ for(var hs=0; hs<=2; hs++){
+      for(var vs=-8; vs<=8; vs++){ for(var hs=0; hs<=3; hs++){
         var signs = hs===0 ? [0] : [-1,1];
         for(var si=0; si<signs.length; si++){
           cands.push({dx:signs[si]*hs*it.w*0.55, dy:vs*(it.h+9), d:Math.abs(vs)*2+hs});
         }
       }}
       cands.sort(function(a,b){ return a.d-b.d; });
-      for(var oi=0; oi<cands.length; oi++){
-        var cx = it.x + cands[oi].dx, cy = it.y + cands[oi].dy;
-        if(cx - it.w/2 < 4 || cx + it.w/2 > W-4 || cy - it.h < 4 || cy > H-4) continue;
-        var hit = false;
-        for(var pi=0; pi<placed.length; pi++){
-          var p = placed[pi];
-          if(Math.abs(cx-p.x) < (it.w+p.w)/2 + 6 && Math.abs(cy-p.y) < (it.h+p.h)/2 + 5){ hit = true; break; }
+      /* Two passes: comfortable padding first, then a tight pass (labels
+         may sit edge-to-edge) so a crowded phone view packs every label
+         in before any label is considered for fading. */
+      for(var pass=0; pass<2 && !chosen; pass++){
+        var padX = pass===0 ? 6 : 1, padY = pass===0 ? 5 : 1;
+        for(var oi=0; oi<cands.length; oi++){
+          var cx = it.x + cands[oi].dx, cy = it.y + cands[oi].dy;
+          if(cx - it.w/2 < MARGIN || cx + it.w/2 > W-MARGIN || cy - it.h < MARGIN || cy > H-MARGIN) continue;
+          var hit = false;
+          for(var pi=0; pi<placed.length; pi++){
+            var p = placed[pi];
+            if(Math.abs(cx-p.x) < (it.w+p.w)/2 + padX && Math.abs(cy-p.y) < (it.h+p.h)/2 + padY){ hit = true; break; }
+          }
+          if(!hit){ chosen = {x:cx, y:cy, dy:cands[oi].dy}; break; }
         }
-        if(!hit){ chosen = {x:cx, y:cy, dy:cands[oi].dy}; break; }
       }
-      /* last resort: keep the label at its anchor, stepped up — a label is
-         never left fully hidden while its zone is on screen */
-      if(!chosen) chosen = {x:Math.max(it.w/2+4, Math.min(W-it.w/2-4, it.x)), y:Math.max(it.h+4, it.y-(it.h+9)), dy:-(it.h+9)};
+      /* last resort: no fully clear spot exists — take the in-bounds spot
+         with the least overlap with placed labels instead of hiding the
+         label. A label is never left invisible at the fit view; overlap,
+         if any remains, is the minimum the geometry allows. */
+      if(!chosen){
+        var best = null, bestOv = Infinity;
+        for(var bi3=0; bi3<cands.length; bi3++){
+          var bx = it.x + cands[bi3].dx, by = it.y + cands[bi3].dy;
+          if(bx - it.w/2 < MARGIN || bx + it.w/2 > W-MARGIN || by - it.h < MARGIN || by > H-MARGIN) continue;
+          var ov = 0;
+          for(var pj=0; pj<placed.length; pj++){
+            var pp = placed[pj];
+            var ox = Math.max(0, (it.w+pp.w)/2 - Math.abs(bx-pp.x));
+            var oy = Math.max(0, (it.h+pp.h)/2 - Math.abs(by-pp.y));
+            ov += ox*oy;
+          }
+          if(ov < bestOv){ bestOv = ov; best = {x:bx, y:by, dy:cands[bi3].dy}; if(ov===0) break; }
+        }
+        chosen = best || {x:Math.max(it.w/2+MARGIN, Math.min(W-it.w/2-MARGIN, it.x)), y:Math.max(it.h+MARGIN, Math.min(H-MARGIN, it.y-(it.h+9))), dy:-(it.h+9)};
+      }
     }
     var n = it.n;
     if(!chosen){
@@ -582,12 +661,13 @@ function layoutLabels(){
       return;
     }
     placed.push({x:chosen.x, y:chosen.y, w:it.w, h:it.h});
-    var key = Math.round(chosen.x)+','+Math.round(chosen.y)+','+(chosen.dy!==0);
+    var hasLeader = chosen.dy!==0 || it.lifted>0;
+    var key = Math.round(chosen.x)+','+Math.round(chosen.y)+','+hasLeader;
     if(n._key !== key){
       n._key = key;
       n.el.style.display = 'block';
       n.el.style.left = chosen.x+'px'; n.el.style.top = chosen.y+'px';
-      n.el.classList.toggle('led', chosen.dy!==0);
+      n.el.classList.toggle('led', hasLeader);
     }
     if(n._vis!==true){ n.el.classList.remove('faded'); n._vis=true; }
     n.el.style.pointerEvents = 'auto';
@@ -654,6 +734,7 @@ document.getElementById('huClose').addEventListener('click', function(){ hu.clas
 document.getElementById('huMore').addEventListener('click', function(){ openInfo(selected); });
 function openInfo(id){
   var z = ZONES[id]; if(!z) return;
+  document.getElementById('stage').classList.add('panel-open');
   hu.classList.remove('show');
   document.getElementById('ipName').textContent = z.name;
   var facts = z.facts.map(function(f){ return '<div class="kv"><b>'+f[0]+'</b>'+f[1]+'</div>'; }).join('');
@@ -661,18 +742,34 @@ function openInfo(id){
     '<span class="tag">'+z.label+'</span> <span class="tag">'+z.status+'</span>' +
     '<p style="font-size:.9rem;line-height:1.55;color:var(--ink2)">'+z.desc+'</p>' + facts +
     '<p><span class="tag sample">Zone read from public sources</span></p>';
-  document.getElementById('ipActions').innerHTML =
-    '<button class="btn" id="ipFocusBtn">Focus on floor</button>' +
-    '<button class="btn ghost" id="ipPageBtn">Open related page</button>';
-  document.getElementById('infoPanel').classList.add('show');
-  document.getElementById('ipFocusBtn').addEventListener('click', function(){ focusZone(id); });
-  document.getElementById('ipPageBtn').addEventListener('click', function(){ openPage(zonePage(id)); });
+  if(ZONE_FOCUS_ONLY[id]){
+    document.getElementById('ipActions').innerHTML =
+      '<button class="btn" id="ipFocusOnlyBtn">Focus on floor</button>';
+    document.getElementById('infoPanel').classList.add('show');
+    document.getElementById('ipFocusOnlyBtn').addEventListener('click', function(){
+      document.getElementById('infoPanel').classList.remove('show');
+      document.getElementById('stage').classList.remove('panel-open');
+      hu.classList.remove('show');
+      focusZone(id);
+      resize();
+    });
+  } else {
+    document.getElementById('ipActions').innerHTML =
+      '<button class="btn" id="ipFocusBtn">Focus on floor</button>' +
+      '<button class="btn ghost" id="ipPageBtn">Open related page</button>';
+    document.getElementById('infoPanel').classList.add('show');
+    document.getElementById('ipFocusBtn').addEventListener('click', function(){ focusZone(id); });
+    document.getElementById('ipPageBtn').addEventListener('click', function(){ openPage(zonePage(id)); });
+  }
   resize();
 }
-document.getElementById('ipClose').addEventListener('click', function(){ document.getElementById('infoPanel').classList.remove('show'); resize(); });
+document.getElementById('ipClose').addEventListener('click', function(){ document.getElementById('infoPanel').classList.remove('show'); document.getElementById('stage').classList.remove('panel-open'); resize(); });
 var zoneFocus = {main:[44,6], service:[44,20], north:[48,-54], outb:[-20,9], newdisp:[-30,20], preown:[0,-36], intake:[-8,-16], storage:[-48,-52], parking:[66,10]};
-/* every zone record's related page — no record dead-ends */
-var ZONE_PAGE = {main:'sales', service:'service', north:'service', outb:'service', newdisp:'sales', preown:'sales', intake:'service', storage:'service', parking:'sales'};
+/* Zones with a true page mapping keep "Open related page"; zones without a
+   natural page (parking, support outbuildings, north anchor building) get
+   "Focus on floor" instead — no weak Sales Floor landing for parking. */
+var ZONE_PAGE = {main:'sales', service:'service', newdisp:'sales', preown:'sales', intake:'service', storage:'service'};
+var ZONE_FOCUS_ONLY = {parking:true, outb:true, north:true};
 function zonePage(id){ return ZONE_PAGE[id] || 'sales'; }
 function focusZone(id){ var f = zoneFocus[id]; if(!f) return; autoFit=false; goal.tx=f[0]; goal.tz=f[1]; goal.r=85; }
 document.getElementById('opFocus').addEventListener('click', function(){ if(selected) focusZone(selected); });
@@ -769,7 +866,7 @@ function setThq(id){
   var body = document.getElementById('thqBody'); if(!body) return;
   var d = THQ[id];
   body.innerHTML = '<div class="card"><h3>'+id+' — '+d.name+'</h3><p>'+d.desc+'</p>' +
-    '<p class="meta">Tenant: Century Marine TerritoryHQ (CENTURYHQ) · Board sync: hourly · <b>'+d.count+'</b></p>' +
+    '<p class="meta">HQ: Century Marine TerritoryHQ (CENTURYHQ) · Board sync: hourly · <b>'+d.count+'</b></p>' +
     '<p class="meta"><span class="tag">Board data as of Dec 28, 2026</span></p>' +
     '<p class="meta">'+d.note+'</p>' +
     '<p style="margin-top:.6rem"><a class="btn" style="display:inline-block;text-decoration:none" href="https://hq.haydenworks.us" target="_blank" rel="noopener">Open in HaydenWorks HQ</a></p>' +
@@ -920,6 +1017,10 @@ var KITS = [
   {n:'Trailer service kit', ready:true, d:'Bearings, seals, and lighting lines on hand in service stores. Ready.'},
   {n:'Audio installation kit', ready:false, d:'Tower speaker pairs are not stocked — ordered per job — so this kit reads job-ready only once a pair is on order for the boat.'}
 ];
+/* Session state for the reorder draft — lives outside PAGE_CONTENT.parts.init
+   so it survives page navigation within the session (same mechanism as
+   thqSel / selected / winter). A full page reload resets it. */
+var partsDraft = [];
 PAGE_CONTENT.parts = { title:'Parts & Stock — PartCage', sample:true,
   sub:'Stock truth from PartCage AI, the physical inventory engine linked to MarinaOS: what is on hand, what is on order, and what is not stocked — read from the engine, not from a technician\u2019s guess. Counts below are sample records.',
   html:
@@ -933,16 +1034,21 @@ PAGE_CONTENT.parts = { title:'Parts & Stock — PartCage', sample:true,
   '<div class="card" style="max-width:38rem"><div id="draftBody"><p>No lines yet. Low-stock items above can be added to a draft here.</p></div>' +
   '<p class="meta" style="margin-top:.5rem">In the live system, approvals happen in PartCage: MarinaOS builds the draft, PartCage holds the approval, and neither system places an order on its own.</p></div>',
   init:function(){
-    var draft = [];
+    var draft = partsDraft;
     function drawDraft(){
       var b = document.getElementById('draftBody'); if(!b) return;
       b.innerHTML = draft.length ? '<p><b>Draft lines ('+draft.length+'):</b></p>' + draft.map(function(n){ return '<p class="meta">• '+n+'</p>'; }).join('') + '<p class="meta">Draft held in this demo — in the live system it is sent to PartCage for approval.</p>' : '<p>No lines yet. Low-stock items above can be added to a draft here.</p>';
     }
-    document.querySelectorAll('[data-reorder]').forEach(function(btn){ btn.addEventListener('click', function(){
-      var n = PART_ITEMS[+btn.dataset.reorder].n;
-      if(draft.indexOf(n)===-1) draft.push(n);
-      btn.textContent = 'In draft ✓'; btn.disabled = true; drawDraft();
-    }); });
+    document.querySelectorAll('[data-reorder]').forEach(function(btn){
+      var n0 = PART_ITEMS[+btn.dataset.reorder].n;
+      if(draft.indexOf(n0)!==-1){ btn.textContent = 'In draft ✓'; btn.disabled = true; }
+      btn.addEventListener('click', function(){
+        var n = PART_ITEMS[+btn.dataset.reorder].n;
+        if(draft.indexOf(n)===-1) draft.push(n);
+        btn.textContent = 'In draft ✓'; btn.disabled = true; drawDraft();
+      });
+    });
+    drawDraft();
   } };
 
 var LOG_BOATS = [
@@ -1119,7 +1225,7 @@ function renderExplainer(){
     '<p><b>Current view:</b> ' + mode + '. Switch modes in the header strip; the badge next to the floor name always names the active mode.</p>' +
     '<p><b>How to explore:</b></p><ul>' +
     '<li>Drag to orbit, scroll or pinch to zoom; Reset view and Top view sit in the footer row.</li>' +
-    '<li>Tap a zone — or its label — for the heads-up, then View more for the full record and its related page.</li>' +
+    '<li>Tap a zone — or its label — for the heads-up, then View more for the full record and its related page, or Focus on floor where a zone has no natural page.</li>' +
     '<li>The left rail opens the working pages (Demand, Sales Floor, Service &amp; Storage, Parts &amp; Stock, Ship\u2019s Log, Spec-It, Identify, Digitize) over this floor; Back to floor returns here.</li></ul>' +
     '<p>' + sel + '</p>';
 }
