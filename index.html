@@ -80,6 +80,18 @@ nav.pages .pg:hover{color:var(--accent)}
 .zlabel.sel small{color:#4a3405}
 .zlabel.led::after{content:"";position:absolute;left:50%;top:100%;width:2px;height:14px;background:rgba(8,26,38,.55);transform:translateX(-50%)}
 .zlabel.faded{opacity:0;pointer-events:none}
+/* anchor markers: small text-free dots at each zone's anchor point, shown
+   whenever that zone's name tag is hidden so zones stay discoverable */
+.zmark{position:absolute;width:1.9rem;height:1.9rem;min-height:0;transform:translate(-50%,-50%);background:transparent;border:0;padding:0;cursor:pointer;z-index:9;pointer-events:auto}
+.zmark::after{content:"";position:absolute;left:50%;top:50%;width:.62rem;height:.62rem;transform:translate(-50%,-50%);border-radius:50%;background:rgba(10,32,46,.55);border:2px solid rgba(255,255,255,.9);box-shadow:0 1px 6px rgba(0,0,0,.4);transition:background .15s ease,transform .15s ease}
+.zmark:hover::after,.zmark:focus-visible::after{background:var(--accent2);transform:translate(-50%,-50%) scale(1.3)}
+/* header tags toggle: filled state = all tags shown */
+.lblbtn{display:inline-flex;align-items:center;gap:.45rem;border:1px solid var(--line);background:var(--panel2);color:var(--ink2);border-radius:.55rem;font-weight:600;font-size:.8rem;padding:.35rem .65rem}
+.lblbtn .tgldot{width:.55rem;height:.55rem;border-radius:50%;border:2px solid currentColor;flex:none}
+.lblbtn[aria-pressed="true"]{background:var(--navy);color:#fff;border-color:var(--navy)}
+.lblbtn[aria-pressed="true"] .tgldot{background:#fff;border-color:#fff}
+html[data-theme="dark"] .lblbtn[aria-pressed="true"]{background:var(--accent);color:#06222a;border-color:var(--accent)}
+@media (prefers-color-scheme: dark){html[data-theme="system"] .lblbtn[aria-pressed="true"]{background:var(--accent);color:#06222a;border-color:var(--accent)}}
 /* view explainer popover */
 .explainer{position:absolute;top:3rem;left:.6rem;z-index:11;width:min(21rem,86vw);background:var(--panel);color:var(--ink);border:1px solid var(--line);border-radius:.9rem;box-shadow:var(--shadow);padding:.85rem .95rem;display:none}
 .explainer.show{display:block}
@@ -235,7 +247,7 @@ img.sat{width:100%;border-radius:.8rem;border:1px solid var(--line);display:bloc
       <button id="mReal" aria-pressed="true">Realistic</button>
       <button id="mData" aria-pressed="false">Data overlay</button>
     </div>
-    <label class="chk"><input type="checkbox" id="lblToggle" checked /> Labels</label>
+    <button class="lblbtn" id="lblToggle" aria-pressed="false"><span class="tgldot" aria-hidden="true"></span><span id="lblToggleText">Show all tags</span></button>
     <label class="chk" style="gap:.3rem">Theme
       <select class="sel" id="themeSel" aria-label="Theme">
         <option value="system" selected>System</option>
@@ -568,13 +580,27 @@ var labelDefs = [
 var labelsEl = document.getElementById('labels');
 var labelPriority = {main:1, service:2, newdisp:3, preown:4, north:5, storage:6, intake:7, parking:8, outb:9};
 var labelNodes = labelDefs.map(function(d){
+  /* Anchor marker: a small text-free dot at the zone's anchor point. It is
+     shown whenever the zone's name tag is hidden, so the zone stays
+     discoverable and tappable while tags are hidden by default. */
+  var mk = document.createElement('div'); mk.className='zmark'; mk.dataset.zone=d[0];
+  mk.setAttribute('role','button'); mk.setAttribute('tabindex','0');
+  mk.setAttribute('aria-label','Select ' + d[1]);
+  mk.style.display='none';
+  labelsEl.appendChild(mk);
+  mk.addEventListener('click', function(){ selectZone(d[0], true); });
+  mk.addEventListener('keydown', function(e){ if(e.key==='Enter'||e.key===' '){ e.preventDefault(); selectZone(d[0], true); } });
+  mk.addEventListener('mouseenter', function(){ hoveredZone = d[0]; });
+  mk.addEventListener('mouseleave', function(){ if(hoveredZone===d[0]) hoveredZone = null; });
   var el = document.createElement('div'); el.className='zlabel'; el.dataset.zone=d[0];
   el.setAttribute('role','button'); el.setAttribute('tabindex','0');
   el.setAttribute('aria-label','Select ' + d[1]);
   el.innerHTML = d[1] + '<small>'+d[2]+'</small>'; labelsEl.appendChild(el);
   el.addEventListener('click', function(){ selectZone(d[0], true); });
   el.addEventListener('keydown', function(e){ if(e.key==='Enter'||e.key===' '){ e.preventDefault(); selectZone(d[0], true); } });
-  return {el:el, pos:new THREE.Vector3(d[3],d[4],d[5]), zone:d[0], prio:(selected===d[0]?0:(labelPriority[d[0]]||9)), _vis:null, _key:''};
+  el.addEventListener('mouseenter', function(){ hoveredZone = d[0]; });
+  el.addEventListener('mouseleave', function(){ if(hoveredZone===d[0]) hoveredZone = null; });
+  return {el:el, marker:mk, pos:new THREE.Vector3(d[3],d[4],d[5]), zone:d[0], prio:(selected===d[0]?0:(labelPriority[d[0]]||9)), _vis:null, _key:''};
 });
 /* Declutter: project every label, then place highest priority first.
    A label that would overlap a placed one steps up or down with a leader
@@ -587,6 +613,29 @@ function layoutLabels(){
   var MARGIN = 10;
   var items = [];
   labelNodes.forEach(function(n){
+    /* Tag visibility: hidden by default. A tag shows only while its zone is
+       selected or hovered, or for every zone while Show all tags is on.
+       The same rule covers both view modes — the labels are one set. */
+    var vis = showAllTags || n.zone===selected || n.zone===hoveredZone;
+    /* The anchor marker stands in for the tag whenever the tag is hidden. */
+    var mk = n.marker;
+    if(vis){
+      if(mk._vis!==false){ mk.style.display='none'; mk._vis=false; }
+    } else {
+      projV.copy(n.pos).project(camera);
+      if(projV.z > 1){ if(mk._vis!==false){ mk.style.display='none'; mk._vis=false; } }
+      else {
+        mk.style.left = ((projV.x*0.5+0.5)*W)+'px';
+        mk.style.top = ((-projV.y*0.5+0.5)*H)+'px';
+        if(mk._vis!==true){ mk.style.display='block'; mk._vis=true; }
+      }
+    }
+    if(!vis){
+      if(n._vis!==false){ n.el.style.display='none'; n._vis=false; }
+      n.el.style.pointerEvents = 'none';
+      return;
+    }
+    n.el.style.display = 'block';
     var cp = clearProjectedPos(n, W, H);
     if(!cp){ if(n._vis!==false){ n.el.style.display='none'; n._vis=false; } return; }
     var w = n.el.offsetWidth || 120, h = n.el.offsetHeight || 30;
@@ -594,7 +643,7 @@ function layoutLabels(){
        at an extreme orbit angle can never start off-screen. */
     var x = Math.max(w/2+MARGIN, Math.min(W-w/2-MARGIN, cp.x));
     var y = Math.max(h+MARGIN, Math.min(H-MARGIN, cp.y));
-    items.push({n:n, x:x, y:y, w:w, h:h, prio:(n.zone===selected?0:n.prio), lifted:cp.lifted});
+    items.push({n:n, x:x, y:y, w:w, h:h, prio:(n.zone===selected?0:(n.zone===hoveredZone?0.5:n.prio)), lifted:cp.lifted});
   });
   items.sort(function(a,b){ return a.prio-b.prio; });
   var placed = [];
@@ -673,8 +722,18 @@ function layoutLabels(){
     n.el.style.pointerEvents = 'auto';
   });
 }
-var labelsOn = true;
-document.getElementById('lblToggle').addEventListener('change', function(){ labelsOn = this.checked; labelsEl.style.display = labelsOn?'block':'none'; });
+/* Tag visibility state. Default (and the state on load): tags hidden except
+   the selected or hovered zone. The header toggle switches to showing all
+   tags and back; its text and pressed styling always name the state. */
+var showAllTags = false;
+var hoveredZone = null;
+var lblToggleBtn = document.getElementById('lblToggle');
+function setShowAllTags(v){
+  showAllTags = v;
+  lblToggleBtn.setAttribute('aria-pressed', String(v));
+  document.getElementById('lblToggleText').textContent = v ? 'Hide tags' : 'Show all tags';
+}
+lblToggleBtn.addEventListener('click', function(){ setShowAllTags(!showAllTags); });
 
 /* camera orbit (custom, no extra dependency) */
 var target = new THREE.Vector3(8,0,-6);
@@ -695,7 +754,7 @@ function camUpdate(){
   camera.lookAt(target.x, 0, target.z);
 }
 var dragging=false, moved=0, lastX=0, lastY=0, pinchD=0;
-canvas.addEventListener('pointerdown', function(e){ dragging=true; moved=0; lastX=e.clientX; lastY=e.clientY; canvas.setPointerCapture(e.pointerId); });
+canvas.addEventListener('pointerdown', function(e){ dragging=true; moved=0; hoveredZone=null; lastX=e.clientX; lastY=e.clientY; canvas.setPointerCapture(e.pointerId); });
 canvas.addEventListener('pointermove', function(e){
   if(!dragging) return;
   var dx=e.clientX-lastX, dy=e.clientY-lastY; moved += Math.abs(dx)+Math.abs(dy);
@@ -719,6 +778,19 @@ function pick(e){
   var hits = ray.intersectObjects(hitMeshes);
   if(hits.length) selectZone(hits[0].object.userData.zone, true);
 }
+/* Hover preview (mouse / pen only): hovering a zone previews its name tag
+   without changing the selection. Touch never sets hover — on touch,
+   selection is the reveal path. */
+canvas.addEventListener('pointermove', function(e){
+  if(dragging || e.pointerType === 'touch') return;
+  var r = canvas.getBoundingClientRect();
+  mouseV.x = ((e.clientX-r.left)/r.width)*2-1; mouseV.y = -((e.clientY-r.top)/r.height)*2+1;
+  ray.setFromCamera(mouseV, camera);
+  var hits = ray.intersectObjects(hitMeshes);
+  var z = hits.length ? hits[0].object.userData.zone : null;
+  if(z !== hoveredZone){ hoveredZone = z; canvas.style.cursor = z ? 'pointer' : ''; }
+});
+canvas.addEventListener('pointerleave', function(){ hoveredZone = null; canvas.style.cursor = ''; });
 var hu = document.getElementById('headsup');
 function selectZone(id, showHu){
   selected = id; var z = ZONES[id]; if(!z) return;
@@ -813,7 +885,7 @@ var projV = new THREE.Vector3();
 function loop(){
   requestAnimationFrame(loop);
   camUpdate();
-  if(labelsOn) layoutLabels();
+  layoutLabels();
   renderer.render(scene, camera);
 }
 resize(); loop();
@@ -1225,7 +1297,8 @@ function renderExplainer(){
     '<p><b>Current view:</b> ' + mode + '. Switch modes in the header strip; the badge next to the floor name always names the active mode.</p>' +
     '<p><b>How to explore:</b></p><ul>' +
     '<li>Drag to orbit, scroll or pinch to zoom; Reset view and Top view sit in the footer row.</li>' +
-    '<li>Tap a zone — or its label — for the heads-up, then View more for the full record and its related page, or Focus on floor where a zone has no natural page.</li>' +
+    '<li>Tap a zone — or its marker — for the heads-up, then View more for the full record and its related page, or Focus on floor where a zone has no natural page.</li>' +
+    '<li>Name tags stay hidden until a zone is tapped or hovered — its tag shows while it stays selected. The header toggle switches between Show all tags and Hide tags to show or hide every tag at once.</li>' +
     '<li>The left rail opens the working pages (Demand, Sales Floor, Service &amp; Storage, Parts &amp; Stock, Ship\u2019s Log, Spec-It, Identify, Digitize) over this floor; Back to floor returns here.</li></ul>' +
     '<p>' + sel + '</p>';
 }
@@ -1240,8 +1313,9 @@ document.getElementById('explainerClose').addEventListener('click', function(){
 document.getElementById('discOk').addEventListener('click', function(){
   document.getElementById('disc').style.display = 'none'; resize();
 });
-/* open on the main building so the floor reads immediately */
-selectZone('main', false);
+/* The twin opens clean: nothing selected and no name tags on the floor.
+   Each zone carries a small anchor marker instead; its tag appears when
+   the zone is tapped, clicked, or hovered. */
 </script>
 </body>
 </html>
